@@ -16,7 +16,9 @@
 #                   (SECURITY_CUSTOMGLOBALAPIKEY is read too, if already set)
 # Small machines (Render free, 512 MB): PM_JOBS=1 PM_OCR_JOBS=1 PM_MAX_MB=50
 
-FROM python:3.12-slim-bookworm
+# Debian 13 (trixie): Ghostscript 10.05. Bookworm's Ghostscript 10.0.0 has the
+# text-corrupting regression that OCRmyPDF refuses (--skip-text / --redo-ocr).
+FROM python:3.12-slim-trixie
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -36,7 +38,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 \
       fonts-noto-core fonts-noto-cjk fonts-liberation2 fonts-crosextra-carlito fonts-crosextra-caladea \
       fonts-dejavu-core fonts-freefont-ttf \
-    && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man
+    && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man \
+    && echo "ghostscript $(gs --version)" && tesseract --version | head -1
 
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
