@@ -1,0 +1,22 @@
+# Render Blueprint for the PrepMaster PDF Engine (free web service).
+# The secret PM_ENGINE_KEY is entered in the Render dashboard, never here.
+services:
+  - type: web
+    name: prepmaster-pdf-engine
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PM_ENGINE_KEY
+        sync: false
+      - key: PM_JOBS
+        value: "1"
+      - key: PM_OCR_JOBS
+        value: "1"
+      - key: PM_MAX_MB
+        value: "50"
+      - key: PM_PER_MINUTE
+        value: "20"
