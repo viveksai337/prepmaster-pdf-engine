@@ -162,3 +162,40 @@ def test_office_convert_checks_target(tmp_path):
         raise AssertionError("should refuse")
     except engine.EngineError as e:
         assert "already" in e.message
+
+
+def _docx(body: str, path: Path) -> Path:
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml", f'<w:document xmlns:w="w"><w:body>{body}</w:body></w:document>')
+    return path
+
+
+def test_pdf_to_word_tidy_up_fixes_bullets_and_list_numbers(tmp_path):
+    sym = '<w:r><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol" w:eastAsia="Symbol"/></w:rPr><w:t>\uf0b7</w:t></w:r>'
+    sym2 = sym.replace("\uf0b7", "\ufffd")
+    num = '<w:r><w:rPr><w:sz w:val="22"/></w:rPr><w:t>1.</w:t></w:r><w:r><w:rPr><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">Compute the times </w:t></w:r>'
+    body = (f'<w:p><w:pPr><w:tabs><w:tab w:pos="622" w:val="left"/></w:tabs></w:pPr>{sym}<w:r><w:tab/></w:r><w:r><w:t>FCFS</w:t></w:r></w:p>'
+            f'<w:p><w:pPr><w:tabs><w:tab w:pos="622" w:val="left"/></w:tabs></w:pPr>{sym2}<w:r><w:tab/></w:r><w:r><w:t>SJF</w:t></w:r></w:p>'
+            f'<w:p><w:pPr><w:ind w:left="262" w:right="10"/></w:pPr>{num}</w:p>')
+    p = _docx(body, tmp_path / "a.docx")
+    engine._fix_word(p, 14.0)
+    xml = zipfile.ZipFile(p).read("word/document.xml").decode()
+    assert "\uf0b7" not in xml and "\ufffd" not in xml and xml.count("•") == 2
+    assert 'w:ascii="Arial"' in xml and "Symbol" not in xml
+    # "1." then a tab, with a stop 14 pt after the indent.
+    assert "<w:t>1.</w:t></w:r><w:r><w:tab/></w:r>" in xml
+    assert f'<w:tab w:pos="{262 + 280}" w:val="left"/>' in xml
+    # The bullet paragraph already had its tab: nothing added there.
+    assert xml.count("<w:tab/>") == 3
+
+
+def test_marker_gap_is_measured_from_the_pdf(tmp_path):
+    fitz = __import__("fitz")
+    d = fitz.open()
+    pg = d.new_page()
+    for i, y in enumerate((100, 120, 140), 1):
+        pg.insert_text((72, y), f"{i}.", fontsize=11)
+        pg.insert_text((90, y), "Item text here", fontsize=11)
+    d.save(tmp_path / "l.pdf")
+    assert abs(engine._marker_gap(tmp_path / "l.pdf") - 18) < 1.5

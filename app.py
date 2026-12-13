@@ -187,7 +187,90 @@ def op_pdf_to_word(files: list[Path], out: Path, o: dict) -> list[Path]:
         raise EngineError("This PDF could not be turned into Word. Is it a scan? Run OCR first.") from e
     finally:
         cv.close()
+    try:
+        _fix_word(dst, _marker_gap(src))
+    except Exception:  # the tidy-up is a bonus; never lose the converted file
+        log.warning("pdf-to-word tidy-up skipped", exc_info=True)
     return [dst]
+
+
+# Symbol / Wingdings private-use characters that pdf2docx copies as they are
+# (Word shows a box for them) -> the real Unicode character.
+PUA_CHARS = {
+    0xF0B7: "•", 0xF0B0: "•", 0xF06C: "•", 0xF0A7: "▪", 0xF0A8: "▪",
+    0xF06E: "■", 0xF0A2: "■", 0xF076: "❖", 0xF0D8: "➢", 0xF0E0: "➢",
+    0xF0E8: "➢", 0xF0FC: "✓", 0xF06F: "□", 0xF0B2: "○", 0xF02D: "-",
+}
+MARKER = re.compile(r"\(?\d{1,3}[.)]|\(?[a-zA-Z][.)]|\(?[ivxIVX]{1,5}[.)]")
+SYMBOL_FONTS = re.compile(r'w:(ascii|hAnsi|eastAsia|cs)="(Symbol|Wingdings[^"]*|Webdings|ZapfDingbats)"')
+
+
+def _marker_gap(pdf: Path) -> float:
+    """Typical distance (pt) from a list number ("1.") to its text in the PDF."""
+    import fitz
+
+    gaps: list[float] = []
+    with fitz.open(str(pdf)) as d:
+        for page in list(d)[:20]:
+            words = page.get_text("words")
+            for i, w in enumerate(words[:-1]):
+                nxt = words[i + 1]
+                first = i == 0 or words[i - 1][6] != w[6] or words[i - 1][5] != w[5]
+                if first and nxt[5] == w[5] and nxt[6] == w[6] and MARKER.fullmatch(w[4]):
+                    gaps.append(nxt[0] - w[0])
+    if not gaps:
+        return 18.0
+    gaps.sort()
+    return max(6.0, min(72.0, gaps[len(gaps) // 2]))
+
+
+def _fix_word(docx: Path, gap_pt: float) -> None:
+    """Bullets as real characters; "1." followed by a tab to its text."""
+    with zipfile.ZipFile(docx) as z:
+        parts = {n: z.read(n) for n in z.namelist()}
+    xml = parts["word/document.xml"].decode("utf-8")
+
+    def run(m: re.Match) -> str:
+        r = m.group(0)
+        texts = re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", r)
+        symbol = SYMBOL_FONTS.search(r) is not None
+        # Unmapped Symbol glyphs arrive as U+FFFD; in a Symbol run that is a bullet.
+        if not any(0xF000 <= ord(c) <= 0xF0FF or (symbol and c == "\ufffd") for t in texts for c in t):
+            return r
+        r = re.sub(r"[\uf000-\uf0ff]", lambda c: PUA_CHARS.get(ord(c.group(0)), "•"), r)
+        if symbol:
+            r = r.replace("\ufffd", "•")
+        return SYMBOL_FONTS.sub(lambda f: f'w:{f.group(1)}="Arial"', r)
+
+    xml = re.sub(r"<w:r>(?:(?!</w:r>).)*</w:r>", run, xml, flags=re.S)
+
+    def para(m: re.Match) -> str:
+        p = m.group(0)
+        runs = list(re.finditer(r"<w:r>(?:(?!</w:r>).)*</w:r>", p, flags=re.S))
+        inserts = []
+        for a, b in zip(runs, runs[1:]):
+            ta = "".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", a.group(0)))
+            tb = "".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", b.group(0)))
+            if MARKER.fullmatch(ta.strip()) and tb and not tb[0].isspace() and "<w:tab/>" not in b.group(0):
+                inserts.append(a.end())
+        if not inserts:
+            return p
+        for at in reversed(inserts):
+            p = p[:at] + "<w:r><w:tab/></w:r>" + p[at:]
+        ind = re.search(r'<w:ind [^>]*w:left="(-?\d+)"', p)
+        pos = (int(ind.group(1)) if ind else 0) + round(gap_pt * 20)
+        stop = f'<w:tab w:pos="{pos}" w:val="left"/>'
+        if "<w:tabs>" in p:
+            return p.replace("<w:tabs>", "<w:tabs>" + stop, 1)
+        return re.sub(r"<w:pPr>", "<w:pPr><w:tabs>" + stop + "</w:tabs>", p, count=1)
+
+    xml = re.sub(r"<w:p[ >](?:(?!</w:p>).)*</w:p>", para, xml, flags=re.S)
+    parts["word/document.xml"] = xml.encode("utf-8")
+    tmp = docx.with_suffix(".tmp")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        for n, b in parts.items():
+            z.writestr(n, b)
+    tmp.replace(docx)
 
 
 def op_pdf_to_excel(files: list[Path], out: Path, o: dict) -> list[Path]:
