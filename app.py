@@ -202,6 +202,7 @@ PUA_CHARS = {
     0xF0E8: "➢", 0xF0FC: "✓", 0xF06F: "□", 0xF0B2: "○", 0xF02D: "-",
 }
 MARKER = re.compile(r"\(?\d{1,3}[.)]|\(?[a-zA-Z][.)]|\(?[ivxIVX]{1,5}[.)]")
+BULLET = re.compile("[\u2022\u25aa\u25a0\u25a1\u25cb\u25e6\u2756\u27a2\u2713\u2023\u00b7-]")
 SYMBOL_FONTS = re.compile(r'w:(ascii|hAnsi|eastAsia|cs)="(Symbol|Wingdings[^"]*|Webdings|ZapfDingbats)"')
 
 
@@ -234,8 +235,12 @@ def _fix_word(docx: Path, gap_pt: float) -> None:
         r = m.group(0)
         texts = re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", r)
         symbol = SYMBOL_FONTS.search(r) is not None
+        text = "".join(texts)
         # Unmapped Symbol glyphs arrive as U+FFFD; in a Symbol run that is a bullet.
-        if not any(0xF000 <= ord(c) <= 0xF0FF or (symbol and c == "\ufffd") for t in texts for c in t):
+        # Newer pdf2docx already writes "\u2022" but keeps the Symbol font, which
+        # Word draws as a box: a Symbol run with no letters or digits is Unicode.
+        unicode_bullets = symbol and text.strip() != "" and not any(c.isascii() and c.isalnum() for c in text)
+        if not unicode_bullets and not any(0xF000 <= ord(c) <= 0xF0FF or (symbol and c == "\ufffd") for c in text):
             return r
         r = re.sub(r"[\uf000-\uf0ff]", lambda c: PUA_CHARS.get(ord(c.group(0)), "•"), r)
         if symbol:
@@ -251,7 +256,8 @@ def _fix_word(docx: Path, gap_pt: float) -> None:
         for a, b in zip(runs, runs[1:]):
             ta = "".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", a.group(0)))
             tb = "".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", b.group(0)))
-            if MARKER.fullmatch(ta.strip()) and tb and not tb[0].isspace() and "<w:tab/>" not in b.group(0):
+            lead = MARKER.fullmatch(ta.strip()) or BULLET.fullmatch(ta.strip())
+            if lead and tb and not tb[0].isspace() and "<w:tab/>" not in b.group(0):
                 inserts.append(a.end())
         if not inserts:
             return p

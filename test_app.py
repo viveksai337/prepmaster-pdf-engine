@@ -199,3 +199,19 @@ def test_marker_gap_is_measured_from_the_pdf(tmp_path):
         pg.insert_text((90, y), "Item text here", fontsize=11)
     d.save(tmp_path / "l.pdf")
     assert abs(engine._marker_gap(tmp_path / "l.pdf") - 18) < 1.5
+
+
+def test_symbol_font_unicode_bullets_and_glued_bullets(tmp_path):
+    sym = '<w:r><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr><w:t>\u2022</w:t></w:r>'
+    greek = '<w:r><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr><w:t>a</w:t></w:r>'
+    body = (f'<w:p><w:pPr></w:pPr>{sym}<w:r><w:t>Shortest Job First</w:t></w:r></w:p>'
+            f'<w:p><w:pPr></w:pPr>{greek}<w:r><w:t> = 2</w:t></w:r></w:p>')
+    p = _docx(body, tmp_path / "b.docx")
+    engine._fix_word(p, 18.0)
+    xml = zipfile.ZipFile(p).read("word/document.xml").decode()
+    first, second = xml.split("</w:p>")[:2]
+    # A real bullet in the Symbol font is moved to Arial and gets a tab.
+    assert 'w:ascii="Arial"' in first and "Symbol" not in first
+    assert "<w:t>\u2022</w:t></w:r><w:r><w:tab/></w:r>" in first
+    # Symbol-font letters (Greek alpha) are left alone.
+    assert 'w:ascii="Symbol"' in second and "<w:tab/>" not in second
